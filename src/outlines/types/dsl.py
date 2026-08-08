@@ -869,20 +869,40 @@ def _ensure_json_quoted(term: Term, quote_regex: bool = False) -> Term:
     """Wrap ``String`` terms in double quotes for JSON container contexts.
 
     String literals (from ``Literal``/``Enum``) inside containers must be
-    JSON-quoted so the generated regex matches valid JSON. With
-    ``quote_regex``, bare ``Regex`` terms are quoted too (needed for ``Dict``
-    keys, which JSON always requires to be strings); ``types.string`` is never
-    re-quoted since its pattern already includes the quotes. Both cases recurse
-    into ``Alternatives``, so ``Regex`` members nested there (e.g.
+    JSON-quoted so the generated regex matches valid JSON. The built-in
+    temporal terms (``date``, ``time``, ``datetime``) are quoted for the same
+    reason: JSON has no literal syntax for them. With ``quote_regex``, every
+    other bare ``Regex`` term is quoted too (needed for ``Dict`` keys, which
+    JSON always requires to be strings); ``types.string`` is never re-quoted
+    since its pattern already includes the quotes. All cases recurse into
+    ``Alternatives``, so ``Regex`` members nested there (e.g.
     ``Dict[Literal[1, 2], str]``) are quoted as well.
+
+    Only the three temporal singletons are matched here, so every other
+    built-in term (e.g. ``list[types.email]``) stays bare in list and value
+    position. See issue #1962. The match is on identity alone and carries no
+    notion of how the term arrived, so a temporal term handed in directly via
+    the ``isinstance(ptype, Term)`` shortcut in ``python_types_to_terms`` is
+    quoted like any other: ``list[types.date]`` and ``list[datetime.date]``
+    produce the same output.
     """
     if isinstance(term, String):
         return String(f'"{term.value}"')
     if isinstance(term, Alternatives):
         quoted = [_ensure_json_quoted(t, quote_regex) for t in term.terms]
         return Alternatives(quoted)
-    if quote_regex and isinstance(term, Regex) and term.pattern != types.string.pattern:
-        return Sequence([String('"'), term, String('"')])
+    if isinstance(term, Regex) and term.pattern != types.string.pattern:
+        # The tuple is built per call rather than hoisted to a module-level
+        # constant: `outlines.types` imports this module before it binds
+        # `date`/`time`/`datetime`, so those attributes don't exist yet while
+        # this module is being imported. Compared by identity, not equality,
+        # since `Regex` equality is pattern-based and would also catch a
+        # user's own term that happens to share the pattern.
+        if quote_regex or any(
+            term is temporal
+            for temporal in (types.date, types.time, types.datetime)
+        ):
+            return Sequence([String('"'), term, String('"')])
     return term
 
 
